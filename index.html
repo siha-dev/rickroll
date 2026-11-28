@@ -26,6 +26,19 @@
     display: block;
   }
 
+  /* 加载中 */
+  #loading {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: rgba(255,255,255,.55);
+    font-size: clamp(13px, 1.5vw, 17px);
+    letter-spacing: .06em;
+    z-index: 3;
+    pointer-events: none;
+    transition: opacity .4s ease;
+  }
+  #loading.hide { opacity: 0; }
+
   /* 声音提示 */
   #hint {
     position: fixed;
@@ -43,22 +56,17 @@
     cursor: pointer;
     user-select: none;
     z-index: 5;
-    animation: breathe 2.2s ease-in-out infinite;
-    transition: opacity .35s ease;
     white-space: nowrap;
+    transition: opacity .35s ease;
   }
   #hint.hide { opacity: 0; pointer-events: none; }
-  @keyframes breathe {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, .12); }
-    50%      { box-shadow: 0 0 0 10px rgba(255, 255, 255, 0); }
-  }
 
-  /* 兜底播放按钮（自动播放被拦时显示） */
+  /* 兜底播放按钮 */
   #play {
     position: fixed; inset: 0;
     display: none;
     align-items: center; justify-content: center;
-    background: rgba(0, 0, 0, .45);
+    background: rgba(0, 0, 0, .35);
     z-index: 6;
     cursor: pointer;
   }
@@ -88,6 +96,7 @@
 <div id="wrap">
   <video id="v"
          src="never.mp4"
+         muted
          autoplay
          loop
          playsinline
@@ -97,76 +106,100 @@
          controlslist="nodownload noplaybackrate noremoteplayback"></video>
 </div>
 
+<div id="loading">加载中…</div>
 <div id="hint">点击开启声音</div>
-
 <div id="play"><div class="btn"></div></div>
 
 <script>
 (function () {
-  var v     = document.getElementById('v');
-  var hint  = document.getElementById('hint');
-  var playO = document.getElementById('play');
-
+  var v       = document.getElementById('v');
+  var hint    = document.getElementById('hint');
+  var playO   = document.getElementById('play');
+  var loading = document.getElementById('loading');
   var soundOn = false;
+  var stopped = false;
 
-  function ok() {                    // 带声音播放成功
+  function withSound() {
     soundOn = true;
+    stopped = true;
     v.muted = false;
     v.volume = 1;
     hint.classList.add('hide');
+    loading.classList.add('hide');
     playO.classList.remove('show');
   }
 
-  // 1) 先尝试「带声音」自动播放（浏览器放行时 = 打开就有声）
-  function trySound() {
-    v.muted = false;
-    v.volume = 1;
-    var p = v.play();
-    if (p && p.then) {
-      p.then(ok).catch(function () {
-        // 2) 被拦 → 退回静音自动播放 + 提示点击
-        v.muted = true;
-        var p2 = v.play();
-        if (p2 && p2.then) {
-          p2.catch(function () {
-            playO.classList.add('show');   // 连静音都不让播
-          });
-        }
-        hint.classList.remove('hide');
-      });
-    }
+  function mutedPlaying() {
+    v.muted = true;
+    loading.classList.add('hide');
+    playO.classList.remove('show');
+    if (!soundOn) hint.classList.remove('hide');
   }
 
-  // 用户有任何交互 → 立刻开声音
-  function unmute() {
+  // 一次尝试：先要声音，不允许就退静音
+  function tryPlay() {
     if (soundOn) return;
     v.muted = false;
     v.volume = 1;
     var p = v.play();
-    if (p && p.then) p.then(ok).catch(function () { v.muted = true; });
-    else ok();
+    if (p && p.then) {
+      p.then(withSound).catch(function () {
+        v.muted = true;
+        var p2 = v.play();
+        if (p2 && p2.then) p2.then(mutedPlaying).catch(function () {});
+      });
+    }
   }
 
+  // 数据就绪就再试（解决"数据没到就 play 失败"）
+  ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'].forEach(function (e) {
+    v.addEventListener(e, tryPlay);
+  });
+
+  // 轮询兜底：15 秒内每 700ms 试一次
+  var n = 0;
+  var timer = setInterval(function () {
+    if (soundOn || (!v.paused && !v.ended)) { clearInterval(timer); return; }
+    if (n >= 20 || n >= 20) { clearInterval(timer); }
+    n++;
+    if (n > 20) {
+      clearInterval(timer);
+      if (v.readyState === 0) playO.classList.add('show');   // 连数据都没有 → 给按钮
+      return;
+    }
+    tryPlay();
+  }, 700);
+
+  // 用户任何交互 → 立刻开声音
   ['click', 'touchstart', 'keydown', 'pointerdown'].forEach(function (evt) {
-    document.addEventListener(evt, unmute, { passive: true });
+    document.addEventListener(evt, function () {
+      if (soundOn) return;
+      v.muted = false;
+      v.volume = 1;
+      var p = v.play();
+      if (p && p.then) p.then(withSound).catch(function () { v.muted = true; });
+      else withSound();
+    }, { passive: true });
   });
 
   playO.addEventListener('click', function () {
     playO.classList.remove('show');
-    unmute();
+    v.muted = false;
+    v.volume = 1;
+    v.play().then(withSound).catch(function () {});
   });
 
   v.addEventListener('playing', function () {
+    loading.classList.add('hide');
     playO.classList.remove('show');
+    if (!v.muted) hint.classList.add('hide');
   });
 
-  trySound();
+  v.addEventListener('error', function () {
+    loading.textContent = '视频加载失败';
+  });
 
-  // 兜底：如果 1.2 秒后还没成功，再试一次（有些浏览器需要等元数据）
-  setTimeout(function () { if (!soundOn) trySound(); }, 1200);
-
-  // 已带声音播放则不显示提示
-  setTimeout(function () { if (soundOn) hint.classList.add('hide'); }, 600);
+  tryPlay();
 })();
 </script>
 </body>
